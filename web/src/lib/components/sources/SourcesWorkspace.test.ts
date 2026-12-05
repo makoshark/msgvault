@@ -98,24 +98,27 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    expect(screen.getByText('/exports/mail.mbox').closest('.retry')?.textContent).toContain('Import /exports/mail.mbox again to retry.');
   });
   it('shows PST omissions in the source summary', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 3, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "file.txt" could not be read'] }, { cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(screen.getByRole('heading', { name: '3 items need attention' })).toBeDefined();
-    const budget = screen.getByText('1 attachment left out because the import size limit was reached.').closest('li')!;
+    const budget = screen.getByText('1 attachment left out because the attachment budget was exhausted.').closest('li')!;
     expect(within(budget).getByText('Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)')).toBeDefined();
     expect(within(budget).queryByText(/to retry/)).toBeNull();
     expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
     expect(screen.getByText('Message "Hello" in Inbox: attachment "file.txt" could not be read')).toBeDefined();
     expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
-    expect(screen.getAllByText('Import /exports/mail.pst again to retry.')).toHaveLength(2);
+    expect(screen.getByRole('note').getAttribute('data-tone')).toBe('warning');
+    const paths = screen.getAllByText('/exports/mail.pst');
+    expect(paths).toHaveLength(2);
+    expect(paths.every(path => path.tagName === 'CODE' && path.closest('.retry')?.textContent?.includes('Import /exports/mail.pst again to retry.'))).toBe(true);
   });
   it('shows PST warnings on a custom source', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('Import /exports/mail.pst again to retry.')).toBeDefined();
+    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again to retry.');
   });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });

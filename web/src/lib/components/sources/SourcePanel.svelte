@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, Chip, Notice } from '@kenn-io/kit-ui';
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { getSettings } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -92,7 +92,7 @@
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
-      case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the import size limit was reached.`;
+      case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the attachment budget was exhausted.`;
       case 'pst_attachments': return `Couldn't import ${count(n, 'attachment')} from the PST file.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
@@ -110,6 +110,7 @@
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
+        <Notice tone="warning" live={false}>
         <h3>{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
@@ -117,12 +118,13 @@
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget'}
                 {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry.startsWith('sync')}Sync again to retry.{:else if importPath(group)}Import <code>{importPath(group)}</code> again to retry.{:else}Run the import again to retry.{/if}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
+        </Notice>
       </section>
     {/if}
     <div class="summary">
