@@ -92,6 +92,7 @@
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
+      case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the import size limit was reached.`;
       case 'pst_attachments': return `Couldn't import ${count(n, 'attachment')} from the PST file.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
@@ -114,7 +115,7 @@
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
-              {#if group.cause !== 'too_large'}
+              {#if group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget'}
                 {@const command = retryCommand(group.retry)}
                 <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
               {/if}
