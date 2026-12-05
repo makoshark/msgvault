@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Disclosure, Button, Chip, Notice } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { getSettings } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -79,7 +79,7 @@
     if (!operation.startsWith('sync') || mail && !source.can_sync || operation === 'sync' && source.can_sync) return undefined;
     return ['msgvault', operation, `--source-id ${source.id}`];
   }
-  function causeLine(cause: string, n: number, attachmentPath?: string): string {
+  function causeLine(cause: string, n: number, attachmentPath?: string, examples: string[] = []): string {
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
@@ -93,8 +93,11 @@
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
-      case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the attachment budget was exhausted.`;
-      case 'pst_attachments': return `${count(n, 'attachment')} left out because ${n === 1 ? 'it' : 'they'} couldn't be imported.`;
+      case 'pst_attachment_budget': {
+        const limit = examples[0]?.match(/attachment budget of (.+?) exhausted/)?.[1];
+        return `${count(n, 'attachment')} exceeded the per-message ${limit ? `limit of ${limit.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}` : 'attachment limit'}.`;
+      }
+      case 'pst_attachments': return n === 1 && /could not be read: .*damaged/i.test(examples[0] ?? '') ? "1 attachment is damaged and couldn't be read." : `${count(n, 'attachment')} couldn't be imported.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
     }
@@ -105,6 +108,12 @@
     const exportPath = /^((?:\/|[A-Za-z]:[\\/]|\\\\).*?)(?:, member .+?)?, message \d+(?: · |$)/;
     return group.examples.map(example => exportPath.exec(example)?.[1]).find(Boolean);
   }
+  function itemExample(example: string, cause: string): string {
+    if (cause !== 'pst_attachment_budget' && !(cause === 'pst_attachments' && /could not be read: .*damaged/i.test(example))) return example;
+    const match = /^Message ("(?:\\.|[^"\\])*") in (.*): attachment ("(?:\\.|[^"\\])*") \(([^)]*)\)/.exec(example);
+    if (!match) return example;
+    return `“${match[1].slice(1, -1)}” in ${match[2]}: ${match[3].slice(1, -1)} (${match[4]}).`;
+  }
 </script>
 
 <SidePanel {title} {onclose}>
@@ -112,22 +121,19 @@
     {#snippet unresolvedWarnings()}
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <Notice tone="warning" live={false}>
-        <h3>{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
+        <h3>{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, unresolved.groups.every(group => ['pst_attachment_budget', 'pst_attachments'].includes(group.cause)) ? 'attachment' : 'item')} not imported` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
-              {causeLine(group.cause, group.count, group.attachment_path)}
+              {causeLine(group.cause, group.count, group.attachment_path, group.examples)}
               {#if group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget'}
                 {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry === 'import-pst'}Import {#if importPath(group)}<code>{importPath(group)}</code>{' '}{/if}from the beginning with <code class="flag">--no-resume</code> to retry.{:else if group.retry.startsWith('sync')}Sync again to retry.{:else if importPath(group)}Import <code>{importPath(group)}</code> again to retry.{:else}Run the import again to retry.{/if}</div>
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry === 'import-pst'}Import {#if importPath(group)}<code>{importPath(group)}</code>{' '}{/if}again with <code class="flag">--no-resume</code> to retry.{:else if group.retry.startsWith('sync')}Sync again to retry.{:else if importPath(group)}Import <code>{importPath(group)}</code> again to retry.{:else}Run the import again to retry.{/if}</div>
               {/if}
-              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{itemExample(example, group.cause).replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
-        {#if unresolved.groups.some(group => group.retry === 'import-pst' && group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget')}<p class="resume">To resume an interrupted import, omit --no-resume.</p>{/if}
-        </Notice>
       </section>
     {/if}
     {/snippet}
@@ -265,9 +271,6 @@
   .retry .flag {
     white-space: nowrap;
   }
-  .panel :global(.kit-notice__body ul.causes),
-  .panel :global(.kit-notice__body ul.examples) { padding: 0; }
-  .resume { margin: var(--field-gap) 0 0; }
   .runs li {
     display: flex;
     flex-wrap: wrap;
