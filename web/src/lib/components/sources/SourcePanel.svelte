@@ -42,6 +42,7 @@
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
   const unresolved = $derived(source.unresolved);
+  const hasPstWarnings = $derived(unresolved?.groups.some(group => group.retry === 'import-pst') ?? false);
   const runs = $derived([latest, source.last_successful_sync, mailSummary ? source.unresolved_sync : undefined]
     .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
@@ -108,14 +109,7 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
-    <div class="summary">
-      {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
-      <div class="status">
-        <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
-        <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
-        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
-      </div>
-    </div>
+    {#snippet unresolvedWarnings()}
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
         <Notice tone="warning" live={false}>
@@ -136,6 +130,17 @@
         </Notice>
       </section>
     {/if}
+    {/snippet}
+    {#if !hasPstWarnings}{@render unresolvedWarnings()}{/if}
+    <div class="summary">
+      {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
+      <div class="status">
+        <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
+        <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
+        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
+      </div>
+    </div>
+    {#if hasPstWarnings}{@render unresolvedWarnings()}{/if}
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
