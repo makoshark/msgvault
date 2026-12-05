@@ -112,51 +112,7 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 	if err != nil {
 		return apiimport.Write{}, err
 	}
-	sender := snapshot.Sender
-	senderAddress := sender.Email
-	if senderAddress == "" {
-		senderAddress = sender.Phone
-	}
-	metadata := sql.NullString{String: string(snapshot.Metadata), Valid: true}
-	messageID, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID:                sourceID,
-			PreserveAttachmentStats: true,
-			SourceMessageID:         snapshot.SourceMessageID,
-			MessageType:             snapshot.MessageType,
-			SentAt:                  sql.NullTime{Time: snapshot.SentAt, Valid: true},
-			SenderID:                sql.NullInt64{Int64: senderID, Valid: true},
-			Subject:                 sql.NullString{String: snapshot.Title, Valid: snapshot.Title != ""},
-			Snippet:                 sql.NullString{String: snapshot.Snippet, Valid: snapshot.Snippet != ""},
-			SizeEstimate:            int64(len(snapshot.BodyText) + len(snapshot.BodyHTML)),
-		},
-		Conversation: &store.ConversationPersistData{
-			SourceConversationID: snapshot.SourceConversationID,
-			ConversationType:     ConversationType,
-			Title:                snapshot.ConversationTitle,
-			Participants: []store.ConversationParticipantRef{
-				{ParticipantID: senderID, Role: "member"},
-			},
-			PreserveExistingParticipants: true,
-		},
-		Metadata:  &metadata,
-		BodyText:  sql.NullString{String: snapshot.BodyText, Valid: snapshot.BodyText != ""},
-		BodyHTML:  sql.NullString{String: snapshot.BodyHTML, Valid: snapshot.BodyHTML != ""},
-		RawMIME:   snapshot.Raw,
-		RawFormat: RawFormat,
-		Recipients: []store.RecipientSet{{
-			Type:           "from",
-			ParticipantIDs: []int64{senderID},
-			DisplayNames:   []string{sender.Name},
-			EmailAddresses: []string{sender.Email},
-		}},
-		PreserveLabels: true,
-		FTS: &store.FTSDoc{
-			Subject:  snapshot.Title,
-			Body:     snapshot.BodyText,
-			FromAddr: senderAddress,
-		},
-	})
+	messageID, err := st.PersistMessageContext(ctx, persistData(sourceID, snapshot, senderID))
 	if err != nil {
 		return apiimport.Write{}, fmt.Errorf("persist message: %w", err)
 	}
@@ -224,4 +180,53 @@ func resolveSender(ctx context.Context, st *store.Store, snapshot Snapshot) (int
 		return 0, fmt.Errorf("resolve message sender: %w", err)
 	}
 	return id, nil
+}
+
+// persistData builds the store write for one snapshot (shared by persist and ImportBatch).
+func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.MessagePersistData {
+	sender := snapshot.Sender
+	senderAddress := sender.Email
+	if senderAddress == "" {
+		senderAddress = sender.Phone
+	}
+	metadata := sql.NullString{String: string(snapshot.Metadata), Valid: true}
+	return &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:                sourceID,
+			PreserveAttachmentStats: true,
+			SourceMessageID:         snapshot.SourceMessageID,
+			MessageType:             snapshot.MessageType,
+			SentAt:                  sql.NullTime{Time: snapshot.SentAt, Valid: true},
+			SenderID:                sql.NullInt64{Int64: senderID, Valid: true},
+			Subject:                 sql.NullString{String: snapshot.Title, Valid: snapshot.Title != ""},
+			Snippet:                 sql.NullString{String: snapshot.Snippet, Valid: snapshot.Snippet != ""},
+			SizeEstimate:            int64(len(snapshot.BodyText) + len(snapshot.BodyHTML)),
+		},
+		Conversation: &store.ConversationPersistData{
+			SourceConversationID: snapshot.SourceConversationID,
+			ConversationType:     ConversationType,
+			Title:                snapshot.ConversationTitle,
+			Participants: []store.ConversationParticipantRef{
+				{ParticipantID: senderID, Role: "member"},
+			},
+			PreserveExistingParticipants: true,
+		},
+		Metadata:  &metadata,
+		BodyText:  sql.NullString{String: snapshot.BodyText, Valid: snapshot.BodyText != ""},
+		BodyHTML:  sql.NullString{String: snapshot.BodyHTML, Valid: snapshot.BodyHTML != ""},
+		RawMIME:   snapshot.Raw,
+		RawFormat: RawFormat,
+		Recipients: []store.RecipientSet{{
+			Type:           "from",
+			ParticipantIDs: []int64{senderID},
+			DisplayNames:   []string{sender.Name},
+			EmailAddresses: []string{sender.Email},
+		}},
+		PreserveLabels: true,
+		FTS: &store.FTSDoc{
+			Subject:  snapshot.Title,
+			Body:     snapshot.BodyText,
+			FromAddr: senderAddress,
+		},
+	}
 }
