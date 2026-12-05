@@ -100,6 +100,14 @@ describe('SourcesWorkspace', () => {
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
   });
+  it('shows PST omissions in the source summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [{ cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }, { cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByRole('heading', { name: '2 items need attention' })).toBeDefined();
+    expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
+    expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
+    expect(screen.getAllByText("msgvault import-pst 'archive@example.com' '/exports/mail.pst'")).toHaveLength(2);
+  });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));

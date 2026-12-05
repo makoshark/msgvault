@@ -33,7 +33,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
-  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(source.source_type));
+  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'pst', 'hey', 'google-groups'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -92,6 +92,8 @@
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
+      case 'pst_attachments': return `Couldn't import ${count(n, 'attachment')} from the PST file.`;
+      case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
     }
   }
@@ -101,20 +103,24 @@
     const exportPath = /^((?:\/|[A-Za-z]:[\\/]|\\\\).*?)(?:, member .+?)?, message \d+(?: · |$)/;
     return group.examples.map(example => exportPath.exec(example)?.[1]).find(Boolean);
   }
+  function pstCommand(path: string): string {
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    return `msgvault import-pst ${quote(source.identifier)} ${quote(path)}`;
+  }
 </script>
 
 <SidePanel {title} {onclose}>
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3>{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large'}
                 {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry === 'import-pst' && importPath(group)}Run <code>{pstCommand(importPath(group)!)}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>

@@ -1285,7 +1285,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		runFilter = " AND r.sync_type LIKE 'import-%'"
 	}
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
- SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
   WHEN i.error_kind LIKE '%:disk_full' THEN 'disk_full'
   WHEN i.error_kind LIKE '%:attachment_permission' THEN 'attachment_permission'
@@ -1294,10 +1294,12 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind LIKE '%:gmail_rate_limited' THEN 'gmail_rate_limited'
   WHEN i.error_kind LIKE '%:parse_failed' THEN 'parse_failed'
   WHEN i.phase = 'delete' THEN 'delete_failed'
+  WHEN i.error_kind IN ('pst_subfolders_unreadable', 'pst_messages_unreadable') THEN 'pst_folder'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
-  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
-  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
+  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large', 'pst_message_oversized') THEN 'too_large'
+  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error', 'pst_ingest_failed', 'pst_build_failed') THEN 'not_stored'
   WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
+  WHEN i.error_kind IN ('pst_attachment_omitted', 'pst_attachment_unreadable', 'pst_attachments_unreadable') THEN 'pst_attachments'
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause
  FROM sync_runs r CROSS JOIN sync_run_items i
@@ -1346,7 +1348,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			}
 			if json.Unmarshal([]byte(cursor.String), &checkpoint) == nil {
 				retryPath = checkpoint.RootDir
-				if retry == "import-mbox" {
+				if retry == "import-mbox" || retry == "import-pst" {
 					retryPath = cmp.Or(checkpoint.Export, checkpoint.File)
 				}
 			}
