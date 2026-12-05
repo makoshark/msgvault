@@ -33,7 +33,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
-  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'pst', 'hey', 'google-groups'].includes(source.source_type));
+  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'pst', 'hey', 'google-groups'].includes(source.source_type) || source.unresolved?.groups.some(group => group.retry === 'import-pst'));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -103,10 +103,6 @@
     const exportPath = /^((?:\/|[A-Za-z]:[\\/]|\\\\).*?)(?:, member .+?)?, message \d+(?: · |$)/;
     return group.examples.map(example => exportPath.exec(example)?.[1]).find(Boolean);
   }
-  function pstCommand(path: string): string {
-    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    return `msgvault import-pst ${quote(source.identifier)} ${quote(path)}`;
-  }
 </script>
 
 <SidePanel {title} {onclose}>
@@ -120,7 +116,7 @@
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large'}
                 {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry === 'import-pst' && importPath(group)}Run <code>{pstCommand(importPath(group)!)}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
