@@ -93,7 +93,7 @@
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
       case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the attachment budget was exhausted.`;
-      case 'pst_attachments': return `Couldn't import ${count(n, 'attachment')} from the PST file.`;
+      case 'pst_attachments': return `${count(n, 'attachment')} left out because ${n === 1 ? 'it' : 'they'} couldn't be imported.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
     }
@@ -108,6 +108,14 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
+    <div class="summary">
+      {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
+      <div class="status">
+        <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
+        <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
+        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
+      </div>
+    </div>
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
         <Notice tone="warning" live={false}>
@@ -118,23 +126,16 @@
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget'}
                 {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry.startsWith('sync')}Sync again to retry.{:else if importPath(group)}Import <code>{importPath(group)}</code> again to retry.{:else}Run the import again to retry.{/if}</div>
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else if group.retry === 'import-pst'}Import {#if importPath(group)}<code>{importPath(group)}</code>{' '}{/if}from the beginning with <code class="flag">--no-resume</code> to retry.{:else if group.retry.startsWith('sync')}Sync again to retry.{:else if importPath(group)}Import <code>{importPath(group)}</code> again to retry.{:else}Run the import again to retry.{/if}</div>
               {/if}
-              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
+        {#if unresolved.groups.some(group => group.retry === 'import-pst' && group.cause !== 'too_large' && group.cause !== 'pst_attachment_budget')}<p class="resume">To resume an interrupted import, omit --no-resume.</p>{/if}
         </Notice>
       </section>
     {/if}
-    <div class="summary">
-      {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
-      <div class="status">
-        <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
-        <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
-        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
-      </div>
-    </div>
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
@@ -255,9 +256,13 @@
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
   }
-  .retry code span {
+  .retry code span,
+  .retry .flag {
     white-space: nowrap;
   }
+  .panel :global(.kit-notice__body ul.causes),
+  .panel :global(.kit-notice__body ul.examples) { padding: 0; }
+  .resume { margin: var(--field-gap) 0 0; }
   .runs li {
     display: flex;
     flex-wrap: wrap;
