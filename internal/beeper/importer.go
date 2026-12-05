@@ -83,6 +83,16 @@ type chatScope struct {
 	// tailScan asks a completed chat to re-probe the oldest end of its history
 	// before settling into the incremental path (see tailScanInterval).
 	tailScan bool
+	// Reconnection context populated during backfillChat when the source still
+	// has retired (msgvault-invalidated:*) rows so tryReconnectInvalidatedMessage
+	// can verify bidirectional uniqueness across nearby live messages without
+	// refetching already-loaded pages.
+	reconnectPrevPage    []Message
+	reconnectCurPage     []Message
+	reconnectPageHasMore bool
+	reconnectNextCursor  string
+	reconnectPeekedPage  *ListMessagesOutput
+	reconnectHasPrev     bool
 }
 
 type mediaAttemptKey struct {
@@ -277,6 +287,37 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, nil
 	}
 
+	// If a prior sync already marked this source as needing re-anchor, avoid
+	// repeating failing sync runs. Scheduled runs pause immediately without
+	// probing Beeper; manual runs do a lightweight read-only check so a
+	// restored installation can resume, while a still-reassigned installation
+	// reports a paused re-anchor state without creating another failed run.
+	markerReason, alreadyMarked, err := imp.store.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID))
+	if err != nil {
+		return sum, err
+	}
+	if alreadyMarked {
+		if opts.Scheduled {
+			sum.ReanchorRequired = true
+			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason}
+		}
+		requestCtx, cancel := opts.requestContext(ctx)
+		verifyErr := imp.verifyAnchorsReadOnly(requestCtx, src.ID, opts.AccountID, state)
+		cancel()
+		if errors.Is(verifyErr, ErrNeedsReanchor) {
+			sum.ReanchorRequired = true
+			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason, Err: verifyErr}
+		}
+		verifyErr = opts.budgetError(ctx, verifyErr)
+		if errors.Is(verifyErr, errBeeperBudgetExpired) {
+			sum.Stopped = true
+			return sum, nil
+		}
+		if verifyErr != nil {
+			return sum, verifyErr
+		}
+	}
+
 	// Capture route proof once per selected account. Older Desktop versions or
 	// a failed or slow account read still archive messages, with unresolved
 	// route proof.
@@ -378,9 +419,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	if !sum.Stopped {
 		requestCtx, cancel := opts.requestContext(ctx)
-		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, state)
+		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, opts.AccountID, state)
 		cancel()
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
+			sum.ReanchorRequired = true
 			err = imp.recordReanchorRequired(ctx, opts, src.ID, verifyErr)
 		} else {
 			err = opts.budgetError(ctx, verifyErr)
@@ -432,6 +474,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		state.TailScanStarted = tailScanCycleID(start)
 	}
 
+	if !sum.Stopped {
+		var hasInvalidated bool
+		hasInvalidated, err = imp.store.HasInvalidatedBeeperMessages(ctx, src.ID)
+		if err != nil {
+			return sum, err
+		}
+		opts.hasInvalidatedMessages = hasInvalidated
+	}
 	reconcileCutoff := start.Add(-reconcileWindow)
 	var chats []chatVisit
 	if !sum.Stopped {
@@ -1227,7 +1277,7 @@ func (imp *Importer) recordReanchorRequired(ctx context.Context, opts ImportOpti
 	markerErr := imp.store.SetArchiveMarker(
 		markerCtx,
 		store.BeeperReanchorMarkerKey(sourceID),
-		"Beeper message IDs may have been reassigned; manual verification is required.",
+		fmt.Sprintf("Beeper message IDs may have been reassigned; %s.", reanchorGuidance(opts.AccountID)),
 	)
 	return errors.Join(verifyErr, markerErr)
 }
@@ -1428,6 +1478,17 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 	cs := cc.cs
 	pages := 0
 	recent := newRecentIDWindow(recentIDWindowPages)
+	var prevPageItems []Message
+	var peekedPage *ListMessagesOutput
+	hadPrevPage := false
+	defer func() {
+		cc.reconnectPrevPage = nil
+		cc.reconnectCurPage = nil
+		cc.reconnectPageHasMore = false
+		cc.reconnectNextCursor = ""
+		cc.reconnectPeekedPage = nil
+		cc.reconnectHasPrev = false
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1439,7 +1500,14 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		if cursor == "" {
 			direction = "" // first page: newest messages
 		}
-		page, err := imp.listMessagesPage(ctx, cc.opts, cc.chatID, cursor, direction)
+		var page *ListMessagesOutput
+		var err error
+		if peekedPage != nil {
+			page = peekedPage
+			peekedPage = nil
+		} else {
+			page, err = imp.listMessagesPage(ctx, cc.opts, cc.chatID, cursor, direction)
+		}
 		if err != nil {
 			if errors.Is(err, errBeeperBudgetExpired) {
 				sum.Stopped = true
@@ -1458,6 +1526,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		// page with null cursors.
 		if len(page.Items) == 0 {
 			cs.Done = true
+			cs.ReanchorBackfill = false
 			return nil
 		}
 		// Near the beginning of history the live API degenerates: it re-serves
@@ -1476,6 +1545,14 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		if err != nil {
 			return fmt.Errorf("look up archived Beeper messages: %w", err)
 		}
+		if cc.opts.hasInvalidatedMessages {
+			cc.reconnectPrevPage = prevPageItems
+			cc.reconnectCurPage = page.Items
+			cc.reconnectPageHasMore = page.HasMore
+			cc.reconnectNextCursor = page.OldestCursor
+			cc.reconnectPeekedPage = nil
+			cc.reconnectHasPrev = hadPrevPage || cursor == ""
+		}
 		newItems := 0
 		for i := range page.Items {
 			m := &page.Items[i]
@@ -1484,13 +1561,21 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 			}
 			newItems++
 			if err := imp.processMessageWithExisting(ctx, cc, m, false, existing, sum); err != nil {
-				if errors.Is(err, errRetryPage) && sum.Stopped {
+				if errors.Is(err, errRetryPage) {
 					return nil
 				}
 				return err
 			}
 			if sum.Stopped {
 				return nil
+			}
+		}
+		if cc.opts.hasInvalidatedMessages {
+			prevPageItems = page.Items
+			hadPrevPage = true
+			if cc.reconnectPeekedPage != nil {
+				peekedPage = cc.reconnectPeekedPage
+				cc.reconnectPeekedPage = nil
 			}
 		}
 		// A canceled auxiliary write only counts as an item error, so stop
@@ -1503,6 +1588,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		armAnchorFromPage(state, cc.chatID, page.Items)
 		if newItems == 0 {
 			cs.Done = true
+			cs.ReanchorBackfill = false
 			return nil
 		}
 		if page.OldestCursor != "" {
@@ -1514,6 +1600,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		}
 		if !page.HasMore {
 			cs.Done = true
+			cs.ReanchorBackfill = false
 			return nil
 		}
 		if cc.limitReached() {
@@ -1622,6 +1709,15 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 // rewrite the whole window on every run. Changes older than the window are
 // only repaired by --full runs (documented limitation).
 func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff time.Time, sum *ImportSummary) error {
+	if cc.cs.ReconcileAfter != "" {
+		if floor := parseReconcileAfter(cc.cs.ReconcileAfter); !floor.IsZero() {
+			if floor.After(cutoff) {
+				cutoff = floor
+			} else {
+				cc.cs.ReconcileAfter = ""
+			}
+		}
+	}
 	cc.cs.pruneUnfinished(cutoff)
 	cursor, direction := "", ""
 	for range maxReconcilePages {
@@ -1678,7 +1774,7 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 			// refreshing their embedded reactions[], so REACTION events need
 			// no refetch.
 			if err := imp.processMessageWithExisting(ctx, cc, m, false, existing, sum); err != nil {
-				if errors.Is(err, errRetryPage) && sum.Stopped {
+				if errors.Is(err, errRetryPage) {
 					return nil
 				}
 				return err
@@ -1870,6 +1966,19 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 		}
 	}
 	_, existed := existing[m.ID]
+	if !existed && cc.opts.hasInvalidatedMessages {
+		reconnectedID, skipInsert, rerr := imp.tryReconnectInvalidatedMessage(ctx, cc, m, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if skipInsert {
+			return nil
+		}
+		if reconnectedID > 0 {
+			existing[m.ID] = reconnectedID
+			existed = true
+		}
+	}
 	// A failed per-item write below marks the message unfinished, so the
 	// reconcile pass rewrites it even though its archived JSON matches.
 	// Failed downloads are excluded: their typed markers already drive retries.
@@ -1977,6 +2086,233 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 		sum.MessagesAdded++
 	}
 	return nil
+}
+
+// tryReconnectInvalidatedMessage checks whether a live message not currently
+// matched by source_message_id corresponds to a retired (msgvault-invalidated:*)
+// archived message from a prior Beeper re-anchor (for example, during --full
+// runs or reaction refreshes targeting messages older than the re-anchor
+// overlap window). A unique stable-identifier match is rekeyed in place so the
+// subsequent upsert updates the existing row without duplicating history. An
+// ambiguous or uncertain match is recorded as an error and skipped rather than
+// guessing or duplicating.
+func (imp *Importer) tryReconnectInvalidatedMessage(
+	ctx context.Context,
+	cc *chatScope,
+	m *Message,
+	sum *ImportSummary,
+) (reconnectedID int64, skipInsert bool, err error) {
+	if m.Timestamp.IsZero() {
+		return 0, false, nil
+	}
+	ts := m.Timestamp.UTC()
+	retiredRows, err := imp.store.FindInvalidatedBeeperMessagesInRange(
+		ctx, cc.sourceID, cc.convID,
+		ts.Add(-archivedSampleTolerance),
+		ts.Add(archivedSampleTolerance),
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(retiredRows) == 0 {
+		return 0, false, nil
+	}
+
+	retiredEv := make([]archivedEvidence, len(retiredRows))
+	var uncertainIDs []int64
+	hasUncertainRaw := false
+	hasUncertainSameInstant := false
+	for i := range retiredRows {
+		ev := buildArchivedEvidence(cc.opts.AccountID, cc.chatID, &retiredRows[i])
+		retiredEv[i] = ev
+		if ev.isSender != m.IsSender || !ev.matchesSenderID(cc.opts.AccountID, m.SenderID) {
+			continue
+		}
+		diff := ts.Sub(ev.timestamp)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > archivedSampleTolerance {
+			continue
+		}
+		if !ev.hasRaw {
+			hasUncertainRaw = true
+			uncertainIDs = append(uncertainIDs, ev.dbID)
+			continue
+		}
+		if ev.hasRawTimestamp && ev.timestamp.Equal(ts) {
+			hasUncertainSameInstant = true
+			uncertainIDs = append(uncertainIDs, ev.dbID)
+		}
+	}
+
+	liveWindow, werr := imp.nearbyLiveMessagesForReconnect(ctx, cc, m, ts, sum)
+	if werr != nil {
+		return 0, false, werr
+	}
+	matches := matchOverlapWindows(retiredEv, liveWindow)
+	matched := matches.liveToArch[0]
+
+	ambiguousLiveToArch := len(matched) > 1
+	ambiguousArchToLive := len(matched) == 1 && len(matches.archToLive[matched[0]]) > 1
+
+	if len(matched) == 1 && !ambiguousArchToLive && !hasUncertainRaw {
+		targetID := retiredEv[matched[0]].dbID
+		rekeyed, rerr := imp.store.RekeyInvalidatedBeeperMessage(ctx, cc.sourceID, targetID, m.ID)
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if rekeyed {
+			return targetID, false, nil
+		}
+	}
+
+	if ambiguousLiveToArch || ambiguousArchToLive || (len(matched) == 1 && hasUncertainRaw) || (len(matched) == 0 && (hasUncertainRaw || hasUncertainSameInstant)) {
+		if cc.cs != nil && cc.cs.ReanchorBackfill {
+			// Operator explicitly requested --anchor <chat>=backfill: preserve
+			// archived rows untouched and import uncertain live messages separately.
+			return 0, false, nil
+		}
+		var candidateIDs []string
+		if len(matched) > 0 {
+			for _, idx := range matched {
+				candidateIDs = append(candidateIDs, fmt.Sprintf("#%d", retiredEv[idx].dbID))
+			}
+		} else {
+			for _, id := range uncertainIDs {
+				candidateIDs = append(candidateIDs, fmt.Sprintf("#%d", id))
+			}
+		}
+		ambigErr := fmt.Errorf(
+			"live message %s in chat %s matches retired archived message(s) [%s] ambiguously or with changed/incomplete metadata; skipped without duplicating or overwriting archived history",
+			m.ID, cc.chatID, strings.Join(candidateIDs, ", "),
+		)
+		imp.recordItem(cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
+		return 0, true, nil
+	}
+
+	return 0, false, nil
+}
+
+// nearbyLiveMessagesForReconnect gathers persisted live messages around ts
+// (within ±2*archivedSampleTolerance) so tryReconnectInvalidatedMessage can
+// verify bidirectional uniqueness across nearby live candidates without
+// letting whichever live message arrives first claim a shared archived row.
+func (imp *Importer) nearbyLiveMessagesForReconnect(
+	ctx context.Context,
+	cc *chatScope,
+	target *Message,
+	ts time.Time,
+	sum *ImportSummary,
+) ([]Message, error) {
+	windowRadius := 2 * archivedSampleTolerance
+	lo := ts.Add(-windowRadius)
+	hi := ts.Add(windowRadius)
+
+	out := []Message{*target}
+	seen := map[string]struct{}{target.ID: {}}
+	addItems := func(items []Message) {
+		for i := range items {
+			item := &items[i]
+			if !persistsMessageRow(item) {
+				continue
+			}
+			if _, dup := seen[item.ID]; dup {
+				continue
+			}
+			t := item.Timestamp.UTC()
+			if t.Before(lo) || t.After(hi) {
+				continue
+			}
+			seen[item.ID] = struct{}{}
+			out = append(out, *item)
+		}
+	}
+
+	if len(cc.reconnectCurPage) > 0 {
+		addItems(cc.reconnectPrevPage)
+		addItems(cc.reconnectCurPage)
+
+		// Compute oldest/newest persisted timestamps on the current page so we
+		// only peek across a page boundary when target sits within windowRadius
+		// of the edge.
+		var curOldest, curNewest time.Time
+		for i := range cc.reconnectCurPage {
+			item := &cc.reconnectCurPage[i]
+			if !persistsMessageRow(item) || item.Timestamp.IsZero() {
+				continue
+			}
+			t := item.Timestamp.UTC()
+			if curOldest.IsZero() || t.Before(curOldest) {
+				curOldest = t
+			}
+			if curNewest.IsZero() || t.After(curNewest) {
+				curNewest = t
+			}
+		}
+
+		// Peek one older page if target is near the older edge of the current page.
+		if !curOldest.IsZero() && !lo.After(curOldest) && cc.reconnectPageHasMore && cc.reconnectNextCursor != "" {
+			if cc.reconnectPeekedPage == nil {
+				nextPage, err := imp.listMessagesPage(ctx, cc.opts, cc.chatID, cc.reconnectNextCursor, "before")
+				if errors.Is(err, errBeeperBudgetExpired) {
+					sum.Stopped = true
+					return nil, errRetryPage
+				}
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					_ = imp.recordChatFetchError(ctx, cc, sum, err)
+					return nil, errRetryPage
+				}
+				cc.reconnectPeekedPage = nextPage
+			}
+			if cc.reconnectPeekedPage != nil {
+				addItems(cc.reconnectPeekedPage.Items)
+			}
+		}
+
+		// If this backfill resumed from a non-empty cursor and target is near
+		// the newer edge of the first fetched page, peek one newer page.
+		if !cc.reconnectHasPrev && !curNewest.IsZero() && !hi.Before(curNewest) && target.SortKey != "" {
+			afterPage, err := imp.listMessagesPage(ctx, cc.opts, cc.chatID, target.SortKey, "after")
+			if errors.Is(err, errBeeperBudgetExpired) {
+				sum.Stopped = true
+				return nil, errRetryPage
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				_ = imp.recordChatFetchError(ctx, cc, sum, err)
+				return nil, errRetryPage
+			}
+			addItems(afterPage.Items)
+		}
+		return out, nil
+	}
+
+	// Reaction refresh or single-message path without page context: probe one
+	// page in each direction around target.SortKey when available.
+	if target.SortKey != "" {
+		for _, dir := range []string{"before", "after"} {
+			neighborPage, err := imp.listMessagesPage(ctx, cc.opts, cc.chatID, target.SortKey, dir)
+			if errors.Is(err, errBeeperBudgetExpired) {
+				sum.Stopped = true
+				return nil, errRetryPage
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				_ = imp.recordChatFetchError(ctx, cc, sum, err)
+				return nil, errRetryPage
+			}
+			addItems(neighborPage.Items)
+		}
+	}
+	return out, nil
 }
 
 // recordUnfinished marks m unfinished and checkpoints the state at once. The
@@ -2151,6 +2487,16 @@ func parseWatermark(s string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+func parseReconcileAfter(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	return parseWatermark(s)
 }
 
 // formatWatermark renders a fixed-width UTC RFC3339 string so watermarks are

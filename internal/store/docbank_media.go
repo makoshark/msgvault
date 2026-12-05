@@ -263,7 +263,8 @@ const beeperMediaCandidateColumns = `
 	       COALESCE(a.media_type, ''), COALESCE(a.attachment_role, 'unknown'),
 	       COALESCE(a.content_hash, ''), COALESCE(a.size, 0),
 	       COALESCE(a.attachment_state, ''),
-	       COALESCE(CAST(a.attachment_metadata AS TEXT), ''), m.sent_at
+	       COALESCE(CAST(a.attachment_metadata AS TEXT), ''), m.sent_at,
+	       COALESCE(CAST(m.metadata AS TEXT), '')
 	FROM attachments a
 	JOIN messages m ON m.id = a.message_id
 	JOIN conversations cv ON cv.id = m.conversation_id
@@ -324,6 +325,7 @@ func (s *Store) readBeeperMediaCandidates(ctx context.Context, idFilter string, 
 	result := make([]BeeperMediaCandidate, 0, limit)
 	for rows.Next() {
 		var candidate BeeperMediaCandidate
+		var messageMetadata string
 		if err := rows.Scan(
 			&candidate.AttachmentID, &candidate.MessageID, &candidate.ConversationID,
 			&candidate.SourceID, &candidate.SourceType, &candidate.SourceIdentifier,
@@ -333,8 +335,17 @@ func (s *Store) readBeeperMediaCandidates(ctx context.Context, idFilter string, 
 			&candidate.Filename, &candidate.MIMEType, &candidate.MediaType,
 			&candidate.Role, &candidate.ContentHash, &candidate.ByteLength,
 			&candidate.AttachmentState, &candidate.AttachmentMetadata, &candidate.SentAt,
+			&messageMetadata,
 		); err != nil {
 			return nil, fmt.Errorf("scan beeper media candidate: %w", err)
+		}
+		if candidate.OriginalSourceMessageID == "" && messageMetadata != "" {
+			var meta struct {
+				OriginalSourceMessageID string `json:"beeper_original_source_message_id"`
+			}
+			if err := json.Unmarshal([]byte(messageMetadata), &meta); err == nil {
+				candidate.OriginalSourceMessageID = strings.TrimSpace(meta.OriginalSourceMessageID)
+			}
 		}
 		result = append(result, candidate)
 	}

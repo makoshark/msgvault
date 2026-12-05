@@ -721,7 +721,7 @@ func fallbackMediaMappingCode(
 	descriptor := MediaDescriptor{
 		Occurrence: docbankmedia.Occurrence{Filename: filename, Ref: mediaOccurrenceRef(archiveUID,
 			candidate.SourceType, candidate.SourceIdentifier, candidate.SourceConversationID,
-			candidate.SourceMessageID, part)},
+			mediaOccurrenceMessageID(candidate), part)},
 		SourceType: candidate.SourceType, SourceIdentifier: candidate.SourceIdentifier,
 		SourceConversationID: candidate.SourceConversationID, SourceMessageID: candidate.SourceMessageID,
 		SourceAttachmentID: candidate.SourceAttachmentID, SourcePartKey: part,
@@ -1354,7 +1354,7 @@ func describeMediaEnvelope(envelope mediaEnvelope, candidate store.BeeperMediaCa
 	timestamp := MediaTimestamp(envelope.Timestamp)
 	occurrence := docbankmedia.Occurrence{
 		Ref: mediaOccurrenceRef(archiveUID, candidate.SourceType, candidate.SourceIdentifier,
-			candidate.SourceConversationID, candidate.SourceMessageID, part),
+			candidate.SourceConversationID, mediaOccurrenceMessageID(candidate), part),
 		Filename: filename, Message: timestamp,
 	}
 	descriptor := MediaDescriptor{
@@ -1394,6 +1394,13 @@ func mediaProcessingKey(descriptor MediaDescriptor) string {
 
 func mediaASRProcessingKey(descriptor MediaDescriptor, profile string) string {
 	return hashDelimited("msgvault-media/v1", "asr", descriptor.SourceSHA256, profile)
+}
+
+func mediaOccurrenceMessageID(candidate store.BeeperMediaCandidate) string {
+	if candidate.OriginalSourceMessageID != "" && !strings.HasPrefix(candidate.SourceMessageID, "msgvault-archive:") {
+		return candidate.OriginalSourceMessageID
+	}
+	return candidate.SourceMessageID
 }
 
 func mediaOccurrenceRef(
