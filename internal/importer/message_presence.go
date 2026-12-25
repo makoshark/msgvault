@@ -132,7 +132,7 @@ func listedFileNames(ctx context.Context, st *store.Store, ids []int64) (map[int
 			return nil, fmt.Errorf("read messages without a Message-ID: %w", err)
 		}
 		for id, raw := range raws {
-			if !hasMessageIDHeader(raw) {
+			if notmuchHashesFile(raw) {
 				names[id] = notmuchHash(raw)
 			}
 		}
@@ -140,27 +140,37 @@ func listedFileNames(ctx context.Context, st *store.Store, ids []int64) (map[int
 	return names, nil
 }
 
-// hasMessageIDHeader reports whether raw has a Message-ID header with a value,
-// even one the archive could not read, because notmuch may then list that value
-// instead of a hash.
-func hasMessageIDHeader(raw []byte) bool {
-	inMessageID := false
+// notmuchHashesFile reports whether notmuch lists raw under a hash of the file.
+// It skips a file without a From, To or Subject, or in mbox form. A Message-ID
+// with a value, even one the archive could not read, may be listed instead.
+func notmuchHashesFile(raw []byte) bool {
+	if bytes.HasPrefix(raw, []byte("From ")) {
+		return false
+	}
+	isMail := false
+	var name string
 	for line := range bytes.Lines(raw) {
 		line = bytes.TrimRight(line, "\r\n")
 		if len(line) == 0 {
-			return false
+			break
 		}
 		value := line
 		if line[0] != ' ' && line[0] != '\t' {
-			var name []byte
-			name, value, _ = bytes.Cut(line, []byte(":"))
-			inMessageID = bytes.EqualFold(bytes.TrimRight(name, " \t"), []byte("message-id"))
+			var field []byte
+			field, value, _ = bytes.Cut(line, []byte(":"))
+			name = strings.ToLower(string(bytes.TrimRight(field, " \t")))
 		}
-		if inMessageID && len(bytes.TrimSpace(value)) > 0 {
-			return true
+		if len(bytes.TrimSpace(value)) == 0 {
+			continue
+		}
+		switch name {
+		case "message-id":
+			return false
+		case "from", "to", "subject":
+			isMail = true
 		}
 	}
-	return false
+	return isMail
 }
 
 // PlanMissingByMessageID compares a file-imported source with a complete

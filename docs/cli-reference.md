@@ -7731,7 +7731,8 @@ again with a complete listing.
 notmuch lists a message under a hash when it has no Message-ID or one longer
 than 189 bytes. The command works out the same hash, so a listing from
 `notmuch search` covers those messages too, except messages without a Message-ID
-in mbox, EML, and Apple Mail sources. Keep the `id:` prefix, which marks the
+in mbox, EML, and Apple Mail sources, and files notmuch does not index because
+they have no From, To, or Subject. Keep the `id:` prefix, which marks the
 listing as notmuch's; with any other listing, these messages are never marked.
 Non-ASCII characters in a Message-ID are ignored, because notmuch and the
 archive can write them differently.

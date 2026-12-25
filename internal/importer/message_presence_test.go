@@ -144,29 +144,34 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 // notmuch 0.39 names a message without a usable Message-ID by a hash, so its
 // listing shows whether the owner still has that message.
 func TestPlanMissingFollowsNotmuchHashes(t *testing.T) {
-	const head = "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: s\r\n"
 	longID := strings.Repeat("a", 180) + "@example.com"
 	const other = "id:other@example.com"
 	for _, tc := range []struct {
-		name, header, listed          string
+		name, header, raw, listed     string
 		wantMissing, wantUnverifiable int
 	}{
-		{"no ID, listed", "", "id:notmuch-sha1-1806a56809510a7298a3e03b29f657bc940f8157", 0, 0},
-		{"no ID, deleted", "", other, 1, 0},
-		{"no ID, listing from another tool", "", "other@example.com", 0, 1},
-		{"blank ID header, listed", "Message-ID:\r\n", "id:notmuch-sha1-fe1ec043f8670c97e978f6a36fce358b6b3450ac", 0, 0},
-		{"blank ID header, deleted", "Message-ID:\r\n", other, 1, 0},
-		{"folded ID header", "Message-ID:\r\n <>\r\n", other, 0, 1},
-		{"unreadable ID header", "Message-ID: <>\r\n", other, 0, 1},
-		{"long ID, deleted", "Message-ID: <" + longID + ">\r\n", other, 1, 0},
-		{"invalid bytes, deleted", "Message-ID: <abc\xf1@example.com>\r\n", other, 1, 0},
+		{"no ID, listed", "", "", "id:notmuch-sha1-1806a56809510a7298a3e03b29f657bc940f8157", 0, 0},
+		{"no ID, deleted", "", "", other, 1, 0},
+		{"no ID, listing from another tool", "", "", "other@example.com", 0, 1},
+		{"blank ID header, listed", "Message-ID:\r\n", "", "id:notmuch-sha1-fe1ec043f8670c97e978f6a36fce358b6b3450ac", 0, 0},
+		{"blank ID header, deleted", "Message-ID:\r\n", "", other, 1, 0},
+		{"folded ID header", "Message-ID:\r\n <>\r\n", "", other, 0, 1},
+		{"notmuch skips a file without From, To or Subject", "", "Received: by example.com\r\n\r\nBody.\r\n", other, 0, 1},
+		{"notmuch may skip an mbox file", "", "From alice\r\nFrom: alice@example.com\r\n\r\nBody.\r\n", other, 0, 1},
+		{"unreadable ID header", "Message-ID: <>\r\n", "", other, 0, 1},
+		{"long ID, deleted", "Message-ID: <" + longID + ">\r\n", "", other, 1, 0},
+		{"invalid bytes, deleted", "Message-ID: <abc\xf1@example.com>\r\n", "", other, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			st, tmp := openTestStore(t)
 			root := filepath.Join(tmp, "mail")
 			email.Maildir(t, root)
-			require.NoError(os.WriteFile(filepath.Join(root, "new", "m"), []byte(head+tc.header+"\r\nBody.\r\n"), 0o600))
+			raw := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: s\r\n" + tc.header + "\r\nBody.\r\n"
+			if tc.raw != "" {
+				raw = tc.raw
+			}
+			require.NoError(os.WriteFile(filepath.Join(root, "new", "m"), []byte(raw), 0o600))
 			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
 			require.NoError(err)
 			src, err := st.GetOrCreateSource("maildir", "alice@example.com")
