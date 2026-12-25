@@ -758,7 +758,7 @@ func buildCacheWithOptions(
 // by this lock — they keep querying the committed generation until the
 // publication step briefly takes the reader-coordination lock.
 func AcquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flock, error) {
-	return acquireCacheBuildLock(ctx, analyticsDir, os.Stdout)
+	return acquireCacheBuildLock(ctx, analyticsDir, os.Stderr)
 }
 func acquireCacheBuildLock(ctx context.Context, analyticsDir string, out io.Writer) (*flock.Flock, error) {
 	buildLock, err := CacheBuilderFileLock(analyticsDir)
@@ -937,7 +937,7 @@ func withFullBuildFallback(
 	default:
 		return result, err
 	}
-	fmt.Printf("%s. Forcing full rebuild...\n", opts.reason)
+	fmt.Fprintf(os.Stderr, "%s. Forcing full rebuild...\n", opts.reason)
 	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, opts, builderOverrides...)
 }
 
@@ -1006,7 +1006,7 @@ func buildCacheLockedAttempt(
 		}
 		if state.SchemaVersion != cacheSchemaVersion {
 			if !fullRebuild {
-				fmt.Printf("Cache schema version mismatch (have v%d, need v%d). Forcing full rebuild.\n",
+				fmt.Fprintf(os.Stderr, "Cache schema version mismatch (have v%d, need v%d). Forcing full rebuild.\n",
 					state.SchemaVersion, cacheSchemaVersion)
 			}
 			fullRebuild = true
@@ -1014,7 +1014,7 @@ func buildCacheLockedAttempt(
 			fullRecordsReason = rebuildReason
 		} else if state.FullRebuildRequired {
 			if !fullRebuild {
-				fmt.Println("Previous build published a partial snapshot. Forcing full rebuild...")
+				fmt.Fprintln(os.Stderr, "Previous build published a partial snapshot. Forcing full rebuild...")
 			}
 			fullRebuild = true
 			rebuildReason = "previous build published a partial snapshot"
@@ -1070,7 +1070,7 @@ func buildCacheLockedAttempt(
 	if hasPreviousState && !fullRebuild &&
 		accountIdentityRevision != previousState.AccountIdentityRevision {
 		// Canonical links can reuse message facts; account attribution cannot.
-		fmt.Println("Account identities changed. Forcing full rebuild...")
+		fmt.Fprintln(os.Stderr, "Account identities changed. Forcing full rebuild...")
 		fullRebuild = true
 		rebuildReason = "account identities changed"
 		lastMessageID = 0
@@ -1225,7 +1225,7 @@ func buildCacheLockedAttempt(
 			populationChanged = coveredCount != previousState.ArchivedMessageCount
 		}
 		if updatesChanged || additionsRegressed || populationChanged {
-			fmt.Println("Existing cached messages changed. Forcing full rebuild...")
+			fmt.Fprintln(os.Stderr, "Existing cached messages changed. Forcing full rebuild...")
 			fullRebuild = true
 			rebuildReason = "existing cached messages changed"
 			lastMessageID = 0
@@ -1364,12 +1364,12 @@ func buildCacheLockedAttempt(
 	if replaceAll {
 		if rebuildReason != "" {
 			slog.InfoContext(ctx, "starting full analytics cache rebuild", "reason", rebuildReason)
-			fmt.Printf("Building analytics cache (%s)...\n", rebuildReason)
+			fmt.Fprintf(os.Stderr, "Building analytics cache (%s)...\n", rebuildReason)
 		} else {
-			fmt.Println("Building analytics cache...")
+			fmt.Fprintln(os.Stderr, "Building analytics cache...")
 		}
 	} else {
-		fmt.Println("Updating analytics cache...")
+		fmt.Fprintln(os.Stderr, "Updating analytics cache...")
 	}
 	buildStart := time.Now()
 
@@ -1445,12 +1445,12 @@ func buildCacheLockedAttempt(
 	// runExport runs one dataset export and prints timing info.
 	runExport := func(label string, export func() error) error {
 		start := time.Now()
-		fmt.Printf("  %-25s", label+"...")
+		fmt.Fprintf(os.Stderr, "  %-25s", label+"...")
 		if err := export(); err != nil {
-			fmt.Println()
+			fmt.Fprintln(os.Stderr)
 			return query.HintRepairEncoding(err)
 		}
-		fmt.Printf(" done (%s)\n", time.Since(start).Round(time.Millisecond))
+		fmt.Fprintf(os.Stderr, " done (%s)\n", time.Since(start).Round(time.Millisecond))
 		return nil
 	}
 
@@ -1620,7 +1620,7 @@ func buildCacheLockedAttempt(
 	}
 	reportRelationshipActivityStats(derived.Activity)
 
-	fmt.Printf("  %-25s %s\n", "Total:", time.Since(buildStart).Round(time.Millisecond))
+	fmt.Fprintf(os.Stderr, "  %-25s %s\n", "Total:", time.Since(buildStart).Round(time.Millisecond))
 
 	stagedCount, err := countStagedMessages(exportDB, messagesDir, replaceAll)
 	if err != nil {
@@ -1785,12 +1785,13 @@ func buildCacheLockedAttempt(
 }
 
 func reportIdentityBuildProgress(dataset string, elapsed time.Duration) {
-	fmt.Printf("  %-25s done (%s)\n",
+	fmt.Fprintf(os.Stderr, "  %-25s done (%s)\n",
 		dataset+"...", elapsed.Round(time.Millisecond))
 }
 
 func reportRelationshipActivityStats(stats identityindex.ActivityStats) {
-	fmt.Printf(
+	fmt.Fprintf(
+		os.Stderr,
 		"  %-25s direct=%d conversation=%d final=%d expansion=%.2fx\n",
 		"Relationship build rows:",
 		stats.DirectRows,

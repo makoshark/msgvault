@@ -48,11 +48,11 @@ func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
 	require.NoError(err, "insert test data")
 
 	output := captureStdout(t)
+	progress := captureStderr(t)
 	err = runBuildCacheLocal(t.Context(), false, true, invocationFromContext(testCtx))
-	progress := output()
+	assert.Contains(progress(), "Building analytics cache")
+	assert.Empty(output(), "progress must not reach stdout")
 	require.NoError(err)
-	assert.Contains(progress, "Building analytics cache")
-	assert.NotContains(progress, "Cache build complete!")
 
 	output = captureStdout(t)
 	err = runBuildCacheLocal(t.Context(), false, false, invocationFromContext(testCtx))

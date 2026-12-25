@@ -144,7 +144,7 @@ func NeedsBuild(dbPath, analyticsDir string) Staleness {
 }
 
 func NeedsBuildContext(ctx context.Context, dbPath, analyticsDir string) Staleness {
-	return NeedsBuildWithNotice(ctx, dbPath, analyticsDir, os.Stdout)
+	return NeedsBuildWithNotice(ctx, dbPath, analyticsDir, os.Stderr)
 }
 
 // NeedsBuildWithNotice is NeedsBuildContext for a caller with an output of its
@@ -157,7 +157,7 @@ func NeedsBuildWithNotice(ctx context.Context, dbPath, analyticsDir string, noti
 // requires the authoritative builder. A clean indexed check still needs the
 // full inspection to discover unsent-only or conversation drift.
 func NeedsBuildForScheduledRefresh(ctx context.Context, dbPath, analyticsDir string) Staleness {
-	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, true, os.Stdout)
+	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, true, os.Stderr)
 }
 
 func inspectCacheWithBuildLock(ctx context.Context, dbPath, analyticsDir string, indexedFirst bool, notice io.Writer) Staleness {
