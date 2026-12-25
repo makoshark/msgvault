@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -186,16 +187,16 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 	stageStart := time.Now()
 	if refresh.ShowProgress {
 		if after == 0 {
-			fmt.Printf("  %-25s (full: %s)", "message_records scan...", fullReason)
+			fmt.Fprintf(os.Stderr, "  %-25s (full: %s)", "message_records scan...", fullReason)
 		} else {
-			fmt.Printf("  %-25s", "message_records scan...")
+			fmt.Fprintf(os.Stderr, "  %-25s", "message_records scan...")
 		}
 		defer func() {
 			if err != nil {
-				fmt.Println()
+				fmt.Fprintln(os.Stderr)
 				return
 			}
-			fmt.Printf(" done (%s)\n", time.Since(stageStart).Round(time.Millisecond))
+			fmt.Fprintf(os.Stderr, " done (%s)\n", time.Since(stageStart).Round(time.Millisecond))
 		}()
 	}
 	for _, id := range reread {

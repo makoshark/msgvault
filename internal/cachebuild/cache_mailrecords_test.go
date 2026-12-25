@@ -503,9 +503,9 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	staleness = NeedsBuild(dbPath, analytics)
 	require.True(t, staleness.FullRebuild)
 	resetExtracted()
-	doneStdout := captureStdout(t)
-	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
-	output := doneStdout()
+	output := captureStderrDuring(t, func() {
+		_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
+	})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{email2, email3}, extracted, "automatic full rebuild must not re-extract unchanged email1")
 	assert.Equal(t, []int64{email1, email2, email3}, readRecordIDs())
@@ -606,9 +606,11 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	// Explicit --full-rebuild still re-extracts every email and reports why.
 	logBuf.Reset()
 	resetExtracted()
-	doneStdout = captureStdout(t)
-	_, err = Build(ctx, dbPath, analytics, true)
-	output = doneStdout()
+	doneStdout := captureStdout(t)
+	output = captureStderrDuring(t, func() {
+		_, err = Build(ctx, dbPath, analytics, true)
+	})
+	assert.Empty(t, doneStdout(), "stdout belongs to the command that refreshes the cache")
 	require.NoError(t, err)
 	assert.Equal(t, []int64{email1}, extracted)
 	assert.Contains(t, output, "message_records scan...")
