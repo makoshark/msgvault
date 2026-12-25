@@ -44,7 +44,7 @@ func TestPlanMissingByMessageID(t *testing.T) {
 		require.NoError(rows.Err())
 		return out
 	}
-	listing := func(lines ...string) map[string]struct{} {
+	listing := func(lines ...string) MessageIDListing {
 		ids, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")))
 		require.NoError(err)
 		return ids
@@ -58,8 +58,8 @@ func TestPlanMissingByMessageID(t *testing.T) {
 		return plan
 	}
 
-	// b is gone; notmuch-style and bracketed forms both match; m3 has no Message-ID.
-	plan, err := PlanMissingByMessageID(t.Context(), st, sourceID, listing("id:a@example.com", "<c@example.com>"), limit)
+	// b is gone; plain and bracketed forms both match; m3 has no Message-ID.
+	plan, err := PlanMissingByMessageID(t.Context(), st, sourceID, listing("a@example.com", "<c@example.com>"), limit)
 	require.NoError(err)
 	assert.Equal(t, 4, plan.Live)
 	assert.Equal(t, 1, plan.Unverifiable)
@@ -115,7 +115,9 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 	for _, tc := range []struct{ name, messageID, listed string }{
 		{"byte-order mark before the first line", "<first@example.com>", "\ufeff<first@example.com>"},
 		{"notmuch drops spaces inside an ID", "<abc def@example.com>", "id:abcdef@example.com"},
-		{"notmuch lists a long ID as a hash", "<" + longID + ">", "id:notmuch-sha1-0123456789abcdef0123456789abcdef01234567"},
+		{"notmuch lists a long ID as a hash", "<" + longID + ">", "id:notmuch-sha1-5d38471364011c75bca726d4684ef7daabd63d93"},
+		{"notmuch decodes invalid bytes", "<abc\xf1\xe5@example.com>", "id:abc\u00f1\u00e5@example.com"},
+		{"another tool leaves out a long ID", "<" + longID + ">", "other@example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, tmp := openTestStore(t)
@@ -135,6 +137,48 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, plan.Live)
 			assert.Empty(t, plan.Missing)
+		})
+	}
+}
+
+// notmuch 0.39 names a message without a usable Message-ID by a hash, so its
+// listing shows whether the owner still has that message.
+func TestPlanMissingFollowsNotmuchHashes(t *testing.T) {
+	const head = "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: s\r\n"
+	longID := strings.Repeat("a", 180) + "@example.com"
+	const other = "id:other@example.com"
+	for _, tc := range []struct {
+		name, header, listed          string
+		wantMissing, wantUnverifiable int
+	}{
+		{"no ID, listed", "", "id:notmuch-sha1-1806a56809510a7298a3e03b29f657bc940f8157", 0, 0},
+		{"no ID, deleted", "", other, 1, 0},
+		{"no ID, listing from another tool", "", "other@example.com", 0, 1},
+		{"blank ID header, listed", "Message-ID:\r\n", "id:notmuch-sha1-fe1ec043f8670c97e978f6a36fce358b6b3450ac", 0, 0},
+		{"blank ID header, deleted", "Message-ID:\r\n", other, 1, 0},
+		{"folded ID header", "Message-ID:\r\n <>\r\n", other, 0, 1},
+		{"unreadable ID header", "Message-ID: <>\r\n", other, 0, 1},
+		{"long ID, deleted", "Message-ID: <" + longID + ">\r\n", other, 1, 0},
+		{"invalid bytes, deleted", "Message-ID: <abc\xf1@example.com>\r\n", other, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "mail")
+			email.Maildir(t, root)
+			require.NoError(os.WriteFile(filepath.Join(root, "new", "m"), []byte(head+tc.header+"\r\nBody.\r\n"), 0o600))
+			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+			require.NoError(err)
+			src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+			require.NoError(err)
+			listed, err := ReadMessageIDs(strings.NewReader(tc.listed))
+			require.NoError(err)
+
+			plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
+
+			require.NoError(err)
+			assert.Len(t, plan.Missing, tc.wantMissing)
+			assert.Equal(t, tc.wantUnverifiable, plan.Unverifiable)
 		})
 	}
 }
