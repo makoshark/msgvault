@@ -4643,10 +4643,10 @@ a scoped agent grant, this route requires owner access.
 
 The endpoint is read-only and bypasses the scheduler slot. It returns `400` for
 invalid, repeated, unknown, or out-of-scope source IDs, and `503` with
-`embeddings_status_unavailable` when vector search is disabled, required
-archive state cannot be read, or the read takes longer than five seconds. If
-only diagnostics fail to read or decode, the response still returns coverage
-and job state with `diagnostics=null`. `coverage_sampled_at` records when
+`embeddings_status_unavailable` when vector search is disabled or still
+starting, required archive state cannot be read, or the read takes longer than
+five seconds. If only diagnostics fail to read or decode, the response still
+returns coverage and job state with `diagnostics=null`. `coverage_sampled_at` records when
 counts were taken, and stale counts suppress ETA. `diagnostics_stale` flags an
 unfinished snapshot older than a minute, setting the phase of an active run to
 `diagnostics_stale`. This endpoint never sends message content to a provider.

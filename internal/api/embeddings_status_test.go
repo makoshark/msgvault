@@ -25,6 +25,7 @@ func TestEmbeddingStatusReturnsUnavailable(t *testing.T) {
 		err   error
 	}{
 		{name: "disabled", state: VectorStatusDisabled},
+		{name: "initializing", state: VectorStatusInitializing},
 		{name: "error", state: VectorStatusError},
 		{name: "read failure", state: VectorStatusReady, err: errors.New("synthetic archive read failure")},
 		{name: "timeout", state: VectorStatusReady, err: fmt.Errorf("count coverage: %w", context.DeadlineExceeded)},
@@ -53,6 +54,10 @@ func TestEmbeddingStatusReturnsUnavailable(t *testing.T) {
 			if tt.state == VectorStatusDisabled {
 				assert.Contains(body.Message, "vector search is disabled")
 				assert.Contains(body.Message, "[vector] enabled = true")
+			}
+			if tt.state == VectorStatusInitializing {
+				assert.Contains(body.Message, "still starting; retry shortly")
+				assert.NotContains(body.Message, "initialize or upgrade")
 			}
 			if errors.Is(tt.err, context.DeadlineExceeded) {
 				assert.Contains(body.Message, "took too long to read; retry")

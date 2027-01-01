@@ -72,6 +72,7 @@ func (s *Server) loadEmbeddingStatus(ctx context.Context, sourceID int64) (vecto
 	s.vectorMu.RLock()
 	read, etaWindow := s.embeddingStatus, s.embeddingETAWindow
 	disabled := s.vectorCfg.ExplicitlyDisabled() || s.vectorStatus == VectorStatusDisabled
+	initializing := s.vectorStatus == VectorStatusInitializing
 	s.vectorMu.RUnlock()
 	status := vector.EmbeddingStatus{
 		Generation: vector.EmbeddingGenerationStatus{State: "not_initialized"},
@@ -80,6 +81,9 @@ func (s *Server) loadEmbeddingStatus(ctx context.Context, sourceID int64) (vecto
 	if read == nil {
 		if disabled {
 			return status, etaWindow, errors.New("vector search is disabled; set [vector] enabled = true and restart the daemon")
+		}
+		if initializing {
+			return status, etaWindow, errors.New("embedding status is not available yet because vector search is still starting; retry shortly")
 		}
 		return status, etaWindow, errors.New(unavailable)
 	}

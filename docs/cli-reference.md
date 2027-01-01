@@ -6333,7 +6333,9 @@ progress only in its own terminal. `status` never starts a build or acquires
 the scheduler slot.
 
 If vector search is disabled, `status` refuses to run until you set `[vector] enabled = true` and
-restart the daemon.
+restart the daemon. Just after the daemon starts, `status` can fail with a
+message to retry shortly while vector search starts. That startup waits for a
+running sync or embedding build to finish.
 
 `current` counts live messages stamped for this generation, including messages
 with no text to embed, and `pending = eligible - current`. Run `embeddings list`
